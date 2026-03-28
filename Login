@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="my">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>AGK System - Supabase Version</title>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <style>
+        :root { --primary: #1a237e; --secondary: #2e7d32; --danger: #f44336; --dark: #263238; --warning: #ffeb3b; }
+        body { font-family: sans-serif; background: #f0f2f5; margin: 0; padding: 0; }
+        .container { max-width: 550px; margin: auto; background: white; min-height: 100vh; padding-bottom: 50px; }
+        header { background: var(--primary); color: white; padding: 15px; text-align: center; position: sticky; top:0; z-index:100; }
+        .section { padding: 15px; border-bottom: 5px solid #f0f2f5; }
+        input, select { width: 100%; padding: 12px; margin: 5px 0 12px 0; border: 1px solid #ddd; border-radius: 8px; box-sizing: border-box; font-size: 16px; }
+        .btn { padding: 12px; border: none; border-radius: 8px; cursor: pointer; font-weight: bold; width: 100%; color: white; margin-top: 5px; font-size: 16px; transition: 0.2s; }
+        .bus-layout { background: var(--dark); padding: 20px; border-radius: 25px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; max-width: 320px; margin: 20px auto; }
+        .seat { background: white; padding: 12px 0; text-align: center; border-radius: 8px; cursor: pointer; font-weight: bold; }
+        .seat.sold { background: var(--secondary); color: white; }
+        .seat.locked { background: var(--warning); color: #000; animation: pulse 1s infinite; border: 2px solid orange; }
+        .driver { background: #555; color: white; cursor: default; }
+        .last-row { grid-column: span 3; display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 5px; }
+        #modal { display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.85); z-index:1000; overflow-y: auto; }
+        .modal-content { background:white; width:92%; max-width: 450px; margin: 20px auto; padding:20px; border-radius:15px; color: #000; position: relative; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div id="login-screen" style="padding: 100px 20px; text-align: center;">
+        <h2 style="color: var(--primary);">AGK System (Supa)</h2>
+        <input type="email" id="login-email" placeholder="Email">
+        <input type="password" id="login-pass" placeholder="Password">
+        <button class="btn" style="background: var(--primary);" onclick="login()">ဝင်ရောက်ရန်</button>
+        <p id="login-error" style="color: red; font-size: 12px;"></p>
+    </div>
+
+    <div id="app-screen" style="display: none;">
+        <header>
+            <button onclick="logout()" style="position: absolute; right: 10px; top: 15px; background: rgba(255,255,255,0.2); border: 1px solid white; color: white; border-radius: 5px; padding: 5px 10px;">Logout</button>
+            <h3 style="margin:0;">AGK Ticketing</h3>
+        </header>
+
+        <div id="admin-section" class="section" style="display:none; background: #e8f5e9;">
+            <input type="text" id="bus-name" placeholder="ကားလိုင်းအမည်">
+            <input type="date" id="bus-date">
+            <button class="btn" style="background: var(--secondary);" onclick="createTrip()">ခရီးစဉ်အသစ်ဆောက်မည်</button>
+        </div>
+
+        <div class="section" id="list-area">
+            <h4>📅 ခရီးစဉ်များ</h4>
+            <div id="bus-list"></div>
+        </div>
+
+        <div id="booking-area" class="section" style="display: none;">
+            <button class="btn" style="background:#555; width: auto;" onclick="hideBooking()">← Back</button>
+            <h3 id="target-bus-info" style="text-align:center;"></h3>
+            <div id="seat-map" class="bus-layout"></div>
+        </div>
+    </div>
+</div>
+
+<div id="modal">
+    <div class="modal-content">
+        <h3 id="seat-label" style="text-align: center;"></h3>
+        <input type="text" id="c-name" placeholder="အမည်">
+        <input type="tel" id="c-phone" placeholder="ဖုန်း">
+        <input type="number" id="c-price" placeholder="လက်မှတ်ခ">
+        <button class="btn" style="background:var(--secondary);" onclick="saveBooking()">Save / Update</button>
+        <button class="btn" style="background:var(--danger); margin-top:5px;" onclick="deleteBooking()">Delete</button>
+        <button class="btn" style="background:#888; margin-top:10px;" onclick="closeModal()">Close</button>
+    </div>
+</div>
+
+<script>
+    // --- Configuration ---
+    const supabaseUrl = 'https://jigfuyevcekplxwyzmzc.supabase.co';
+    const supabaseKey = 'sb_publishable_8qFY-T3-eU1se9xu5humlw_Y7NxP4nt'; // သင့် Publishable Key
+    const supabase = supabase.createClient(supabaseUrl, supabaseKey);
+
+    let currentTripId = null, selectedSeat = null, userEmail = "";
+
+    // --- Authentication ---
+    async function login() {
+        const email = document.getElementById('login-email').value;
+        const pass = document.getElementById('login-pass').value;
+        const { data, error } = await supabase.auth.signInWithPassword({ email, password: pass });
+        if (error) document.getElementById('login-error').innerText = error.message;
+    }
+
+    async function logout() { await supabase.auth.signOut(); location.reload(); }
+
+    supabase.auth.onAuthStateChanged((event, session) => {
+        if (session) {
+            userEmail = session.user.email;
+            document.getElementById('login-screen').style.display = 'none';
+            document.getElementById('app-screen').style.display = 'block';
+            if(userEmail === 'admin@agk.com') document.getElementById('admin-section').style.display = 'block';
+            loadTrips();
+        }
+    });
+
+    // --- Trips Logic ---
+    async function loadTrips() {
+        const { data: trips } = await supabase.from('trips').select('*').order('date', { ascending: true });
+        renderTripList(trips);
+
+        // Realtime update
+        supabase.channel('trips_changes').on('postgres_changes', { event: '*', schema: 'public', table: 'trips' }, loadTrips).subscribe();
+    }
+
+    function renderTripList(trips) {
+        let html = '';
+        trips?.forEach(t => {
+            html += `<div class="section" onclick="showBooking('${t.id}', '${t.name}')" style="cursor:pointer; background:white; margin-bottom:10px; border-radius:10px; border:1px solid #ddd; padding:15px;">
+                <strong>🚌 ${t.name}</strong><br><small>📅 ${t.date}</small>
+            </div>`;
+        });
+        document.getElementById('bus-list').innerHTML = html || 'ခရီးစဉ်မရှိပါ။';
+    }
+
+    async function createTrip() {
+        const name = document.getElementById('bus-name').value;
+        const date = document.getElementById('bus-date').value;
+        if (name && date) await supabase.from('trips').insert([{ name, date }]);
+    }
+
+    // --- Booking Logic ---
+    function showBooking(id, name) {
+        currentTripId = id;
+        document.getElementById('list-area').style.display = 'none';
+        document.getElementById('booking-area').style.display = 'block';
+        document.getElementById('target-bus-info').innerText = name;
+        renderSeats();
+        // Realtime for bookings
+        supabase.channel('booking_changes').on('postgres_changes', { event: '*', schema: 'public', table: 'bookings', filter: `trip_id=eq.${id}` }, renderSeats).subscribe();
+    }
+
+    function hideBooking() { document.getElementById('list-area').style.display = 'block'; document.getElementById('booking-area').style.display = 'none'; }
+
+    async function renderSeats() {
+        const { data: booked } = await supabase.from('bookings').select('*').eq('trip_id', currentTripId);
+        const map = document.getElementById('seat-map'); map.innerHTML = '';
+        const layout = [['A1', 'A2', 'Driver'], ['B1', 'B2', 'B3'], ['C1', 'C2', 'C3'], ['D1', 'D2', 'D3'], ['E1', 'E2', 'E3', 'E4']];
+        
+        const bookedMap = {};
+        booked?.forEach(b => bookedMap[b.seat_number] = b);
+
+        layout.forEach((row, idx) => {
+            const rowDiv = document.createElement('div');
+            if(idx === 4) rowDiv.className = 'last-row';
+            row.forEach(s => {
+                const div = document.createElement('div');
+                const data = bookedMap[s];
+                div.className = s === 'Driver' ? 'seat driver' : `seat ${data ? 'sold' : ''}`;
+                div.innerText = s;
+                if(s !== 'Driver') div.onclick = () => openModal(s, data);
+                if(idx === 4) rowDiv.appendChild(div); else map.appendChild(div);
+            });
+            if(idx === 4) map.appendChild(rowDiv);
+        });
+    }
+
+    function openModal(s, data) {
+        selectedSeat = s;
+        document.getElementById('seat-label').innerText = "ခုံ: " + s;
+        document.getElementById('c-name').value = data?.name || '';
+        document.getElementById('c-phone').value = data?.phone || '';
+        document.getElementById('c-price').value = data?.price || '';
+        document.getElementById('modal').style.display = 'block';
+    }
+
+    async function saveBooking() {
+        const name = document.getElementById('c-name').value;
+        const phone = document.getElementById('c-phone').value;
+        const price = document.getElementById('c-price').value;
+        
+        const { error } = await supabase.from('bookings').upsert({
+            trip_id: currentTripId,
+            seat_number: selectedSeat,
+            name, phone, price,
+            sold_by: userEmail
+        }, { onConflict: 'trip_id, seat_number' });
+
+        if(!error) closeModal(); else alert(error.message);
+    }
+
+    async function deleteBooking() {
+        if(confirm("ဖျက်မှာလား?")) {
+            await supabase.from('bookings').delete().eq('trip_id', currentTripId).eq('seat_number', selectedSeat);
+            closeModal();
+        }
+    }
+
+    function closeModal() { document.getElementById('moduser-scalablesplay = 'none'; }
+
+</script>
+</body>
+</html>
